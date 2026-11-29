@@ -1,0 +1,11 @@
+.sdk/
+build/
+apks/
+toolchain/
+*.apk
+*.idsig
+build.log
+build-info.txt
+build-failure.tar.gz
+failure-context.txt
+tools.txt

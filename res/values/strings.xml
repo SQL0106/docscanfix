@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">文档扫描修复</string>
+    <string name="xposed_description">解除 OCRScanner 的 4096 解码上限，并在边缘检测裁过头时保留整页。</string>
+</resources>
