@@ -35,6 +35,14 @@
 2. 用户自己勾选作用域（系统应用需先开启“显示系统应用”）；
 3. 我只在之后做只读日志验证。
 
+## 禁止本地编译（2026-11-29，用户第三次强调）
+
+- **不在本机/容器里执行 `build.sh`、`javac`、`d8`、`aapt`、`zipalign`、`apksigner`。**
+- 项目内不保留 `toolchain/`、`.sdk/`、`build/`、`*.apk`、`*.idsig`。
+- 唯一构建途径是 `.github/workflows/build.yml`（GitHub Actions，`ubuntu-24.04-arm`），
+  产物走 artifact / Release，不在本地产出 APK。
+- 本地只做：改源码、写文档、静态检查、分析日志。
+
 ## 自动化测试的正确姿势
 
 - 不要求用户逐步手动配合；
