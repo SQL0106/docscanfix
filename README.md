@@ -70,21 +70,24 @@ A4 600dpi ≈ 4960×7016，长边 7016 > 4096×1.5 = 6144，于是 `inSampleSize
 
 ## 三、构建
 
-不依赖 Gradle，沿用 adclean 的手工链（全原生 arm64）：
+不依赖 Gradle，手工链，**只在 GitHub Actions 里跑**（本地禁止编译）：
 
 ```
 javac --release 17 → d8 --min-api 24 → aapt package
   → zip classes.dex + META-INF/xposed → zipalign → apksigner
 ```
 
+`.github/workflows/build.yml`：runner `ubuntu-24.04`（x86_64），用 runner 自带 Android SDK，
+`aapt`/`zipalign`/`apksigner` 走 apt，`android.jar` 取 `platform-34-ext7_r02.zip`，
+d8 取 `cmdline-tools/*/lib/r8.jar`。push 出 artifact，`v*` tag 发 Release。
+
 ```bash
-./build.sh          # 产出 docscanfix-<版本>-universal.apk
+./build.sh          # 产出 docscanfix-<版本>-universal.apk（我本地不执行，仅 CI 调用）
 ./deploy.sh         # 装到手机并 force-stop 目标进程
 ./check.sh          # 看 DOCSCANFIX 日志
 ```
 
-工具链与 adclean 一致：系统原生 `aapt` / `zipalign` / `apksigner`，
-`android.jar` 用 android-34，`d8` 用 `r8-9.5.32.jar`，libxposed API **102**。
+libxposed API **102**。
 
 ## 四、安装
 
