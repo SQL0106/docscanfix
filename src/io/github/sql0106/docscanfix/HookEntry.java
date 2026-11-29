@@ -8,8 +8,8 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
 /**
  * 入口（libxposed API 102）。
  *
- * <p>作用域只有 {@code com.coloros.ocrscanner}，写在
- * {@code META-INF/xposed/scope.list}，安装后勾选即可。</p>
+ * <p>只做一件事：解除 App 内部 4096 的解码上限，让 600dpi 扫描件按原分辨率进入处理链。
+ * 不碰裁剪、不碰算法、不动色彩。</p>
  */
 public class HookEntry extends XposedModule {
 
@@ -29,24 +29,12 @@ public class HookEntry extends XposedModule {
             return;
         }
         ClassLoader cl = param.getDefaultClassLoader();
-        XLog.i("package loaded: " + pkg + " cl=" + cl);
+        XLog.i("package loaded: " + pkg);
 
         try {
             DecodeHooks.install(this, cl);
         } catch (Throwable t) {
             XLog.w("DecodeHooks install failed", t);
-        }
-        try {
-            QuadHooks.install(this, cl);
-        } catch (Throwable t) {
-            XLog.w("QuadHooks install failed", t);
-        }
-        if (Config.DIAG) {
-            try {
-                DiagHooks.install(this, cl);
-            } catch (Throwable t) {
-                XLog.w("DiagHooks install failed", t);
-            }
         }
         XLog.i("hooks installed");
     }

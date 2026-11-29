@@ -14,17 +14,8 @@ public final class Config {
     /** 解码总像素上限，替代 App 内部的 0x1000000（4096×4096）。 */
     public static final long MAX_PIXELS = (long) MAX_DIM * MAX_DIM;
 
-    /**
-     * 检测四边形面积 / 整图面积 低于该值，判定为「裁过头」，回退整图。
-     * 0.55 表示保留至少 55% 画面；想更激进地保留整页可以调到 0.85。
-     */
-    public static final double MIN_AREA_RATIO = 0.55;
-
-    /** 每个 hook 点最多打印多少条日志，避免解码/检测高频调用刷屏。 */
+    /** 每个 hook 点最多打印多少条日志，避免高频调用刷屏。 */
     public static final int LOG_LIMIT = 8;
-
-    /** 诊断模式：额外 hook AIImage.scaled/compress 并打印调用栈。定位完可关。 */
-    public static final boolean DIAG = true;
 
     private Config() {
     }
