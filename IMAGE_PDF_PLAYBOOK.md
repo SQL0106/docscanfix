@@ -13,8 +13,16 @@ cd /home/SQL916/projects/ocrscanner-fix
 # 看图片尺寸/模式/字节数/mtime（支持目录或逐个文件）
 python3 tools/image_pdf.py inspect '<目录或文件>' ...
 
-# 单图旋转矫正（保持原画布尺寸，白底，BICUBIC；angle 由线检测/投影得出）
+# 裁边：逐页自适应去顶部黑带，再按需裁右/底/左
+python3 tools/image_pdf.py crop '<源图>' '<输出图>' --auto-top --max-top 120 --threshold 200 --band 6 --right 0 --bottom 0
+# 无黑边或已确定框时：--top/--left/--right/--bottom 直接给裁剪量（px）；--auto-top 从 --top 起继续探测
+
+# 单图旋转矫正（保持原画布尺寸，白底，BICUBIC；PIL 约定正角度=逆时针）
 python3 tools/image_pdf.py rotate '<源图>' '<输出图>' --angle <角度>
+
+# 清洁/增强：白平衡 + 背景压平；默认自动保护彩色像素（照片/印章/彩色线）
+python3 tools/image_pdf.py clean '<源图>' '<输出图>'
+# 纯文字页可关彩色保护：--no-protect-color；彩色阈值用 --color-delta <30> 调整
 
 # 按显式页序整份重建 PDF（默认 2480x3428 / 300dpi；比例偏差 >1% 会中止）
 python3 tools/image_pdf.py build-pdf '<输出.pdf>' '<页1>' '<页2>' ... \
@@ -22,7 +30,7 @@ python3 tools/image_pdf.py build-pdf '<输出.pdf>' '<页1>' '<页2>' ... \
 # 页很多时用清单文件（每行一个路径，# 开头为注释）：
 # python3 tools/image_pdf.py build-pdf '<输出.pdf>' --from-list '<pages.txt>'
 
-# 验收 PDF：页数、MediaBox、字节数、mtime、sha256
+# 验收 PDF：输出 file/pages/mediabox_sizes/bytes/mtime(整数秒)/sha256
 python3 tools/image_pdf.py verify-pdf '<输出.pdf>' --pages <期望页数> --unique-size
 ```
 
@@ -79,7 +87,7 @@ rsh host-android "ls -la --time-style=full-iso '<手机目标目录>'"
 rsh fedora "ls -la --time-style=full-iso '<fedora 目标目录>'"
 ```
 
-- 变动判断：**修改时间 `mtime` + 字节数 `size`**（必要时加 `md5sum`）；用户说「我又改了」必须重新扫，不能沿用上次拉的图。
+- 变动判断：**修改时间 `mtime` + 字节数 `size`**（必要时加 `sha256sum`）；用户说「我又改了」必须重新扫，不能沿用上次拉的图。
 - 输入优先级：全尺寸原图/导出图 > 缩略图/分享图。拿到图后必须核对像素尺寸：
 
 ```bash
@@ -115,7 +123,8 @@ rsh host-android "tar -C '<手机源目录>' -cf - '<文件通配或列表>'" \
 
 #### 4.1 裁边
 
-原则：**逐页自适应，不套别页阈值**。顶部黑带高度每页不同；检测必须限定在当前页面宽度内，避免页面外干扰。示意代码（阈值/安全边距按实际图先小样调）：
+原则：**逐页自适应，不套别页阈值**。顶部黑带高度每页不同；检测必须限定在当前页面宽度内，避免页面外干扰。
+**先跑 `tools/image_pdf.py crop`（见 §0.1）**；先小样确认 `--threshold/--band/--max-top` 和裁剪量。下面是工具内部逻辑，不需要重写：
 
 ```python
 from PIL import Image
@@ -150,12 +159,14 @@ fixed.save(dst, quality=95, subsampling=0)
 ```
 
 - `expand` 默认 False，保持原画布尺寸；不要对同一张图重复旋转；
+- 角度方向约定：**PIL `Image.rotate(angle)` 正角度 = 逆时针（CCW）**；工具同此约定并会打印提示。若残余角随方向变大，就把角度取反后重测；
 - 旋转后重新测残余角度，至少核对整体 + 上/中/下区域；低置信度先出小样确认；
 - 不要硬套另一页的角度。
 
 #### 4.3 清洁 / 背景增强（可选；保护颜色）
 
 原则：**先去偏色，再压平背景、轻拉对比**；保护黑场避免噪点；彩色照片、印章、徽标、彩色图表必须单独保护，不能统一重对比。
+**先跑 `tools/image_pdf.py clean`（见 §0.1）**：默认把 `max(R,G,B)-min(R,G,B) > --color-delta(30)` 的像素识别为彩色保护区域，用原图像素回填并对 mask 做 `--feather(15)` 羽化；纯文字页可 `--no-protect-color`。下面是工具内部做法供理解/自定义：
 
 ```python
 import numpy as np
@@ -263,9 +274,9 @@ stat -c '%s %y %n' '<file>.pdf'
 # 覆盖写入
 rsh host-android "cat > '<手机目标目录>/<文件名>'" < '<本地PDF>'
 
-# 校验远端字节数和 md5
-rsh host-android "stat -c '%s %Y %n' '<手机目标目录>/<文件名>'; md5sum '<手机目标目录>/<文件名>'"
-md5sum '<本地PDF>'
+# 校验远端字节数和 sha256（与 verify-pdf 的输出口径一致）
+rsh host-android "stat -c '%s %Y %n' '<手机目标目录>/<文件名>'; sha256sum '<手机目标目录>/<文件名>'"
+sha256sum '<本地PDF>'
 ```
 
 **fedora / 挂载目录：**
@@ -278,10 +289,11 @@ rsh fedora "ls -ld '<fedora目标目录>'"
 scp -q '<本地PDF>' 'fedora:<fedora目标目录>/'
 
 # 校验远端
-rsh fedora "stat -c '%s %Y %n' '<fedora目标目录>/<文件名>'; md5sum '<fedora目标目录>/<文件名>'"
+rsh fedora "stat -c '%s %Y %n' '<fedora目标目录>/<文件名>'; sha256sum '<fedora目标目录>/<文件名>'"
 ```
 
-- 两端都核对大小/mtime/md5 与本地一致才算送达；
+- **送达判据**：本地与目标端 `bytes` 和 `sha256` 必须完全一致；远端 `mtime`（`stat -c %Y`，整数秒）只记录写入时间，不要求等于本地生成时间（除非用保留时间戳的同步方式）；`ls --time-style=full-iso` 仅用于盘点源文件。
+- 两端都核对大小+sha256 一致才算送达；
 - 路径是用户口语时（例如说挂载了但目录名不同），先用 `ls` 找真实目录，找不到再问用户；
 - 连续 2 轮远程失败就停手，报告现象和已试命令。
 
@@ -289,7 +301,7 @@ rsh fedora "stat -c '%s %Y %n' '<fedora目标目录>/<文件名>'; md5sum '<fedo
 
 ```text
 已完成：
-- <文件名>：<页数> 页，<字节数> bytes，mtime <时间>；本地 <路径> / 手机 <路径> / fedora <路径>（两端已校验 md5 一致）
+- <文件名>：<页数> 页，<字节数> bytes，mtime <时间>；本地 <路径> / 手机 <路径> / fedora <路径>（两端 sha256 一致）
 处理说明：
 - 重建：<哪些文件/页>；未变：<哪些文件/页>
 - 参数：<裁切框/角度前→后及残余/增强/保护区域>
@@ -319,7 +331,7 @@ opencode run --session '<session-id>' -m '<可用模型>' --auto '<明确任务>
 | 页序/页数错或手工换 PDF 页 | 显式页列表 + 整份重建 + 页数断言 |
 | 重复旋转 / 二次压缩 / 过度锐化 | 记录已处理状态；一步到位；中间图高质量保存 |
 | 路径靠猜，覆盖错目录 | 先 `ls` 确认真实挂载点和目标目录；写后逐端校验 |
-| 只说“已完成”未验证 | 本地/远端大小+mtime+md5 全对上再回报 |
+| 只说“已完成”未验证 | 本地/远端 bytes+sha256 全对上再回报（远端 mtime 只记录写入时间） |
 
 ## 4. 最短开工检查（贴给新对话）
 
@@ -329,5 +341,5 @@ opencode run --session '<session-id>' -m '<可用模型>' --auto '<明确任务>
 4. `stat`/`ls` 盘点并拉源图，核对像素尺寸；
 5. 小样验证处理参数；保护已手改页和彩色区域；
 6. 按规格整份重建 PDF，核对页数/MediaBox；
-7. 投递所有目标端，逐端校验大小/mtime/md5；
+7. 投递所有目标端，逐端校验 bytes+sha256（远端 mtime 仅记录写入时间）；
 8. 按 Step 7 的格式回报，列出重建项与未变项。

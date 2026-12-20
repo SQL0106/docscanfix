@@ -6,7 +6,9 @@ before writing another script or one-off snippet.
 
 Subcommands:
   inspect    Show size/mode/mtime for image files (or dirs of images)
+  crop       Adaptive/fixed edge crop (optional auto top black-band detection)
   rotate     Rotate one image without changing canvas size (white fill)
+  clean      White-balance + background flatten, color-safe by default
   build-pdf  Rebuild a PDF from an ordered page list (PIL, LANCZOS, 300dpi default)
   verify-pdf Check page count / MediaBox / size / sha256 of a PDF
 """
@@ -21,11 +23,20 @@ import sys
 from pathlib import Path
 
 try:
-    from PIL import Image
+    import numpy as np
+    from PIL import Image, ImageFilter
 except ImportError as exc:  # pragma: no cover
-    raise SystemExit(f"PIL is required: {exc}")
+    raise SystemExit(f"PIL and numpy are required: {exc}")
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp"}
+
+
+def save_image(im: Image.Image, dst: Path, quality: int = 95) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.suffix.lower() in {".jpg", ".jpeg"}:
+        im.save(dst, quality=quality, subsampling=0)
+    else:
+        im.save(dst)
 
 
 def iter_inputs(raw_paths: list[str]):
@@ -52,19 +63,90 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     return rc
 
 
+def cmd_crop(args: argparse.Namespace) -> int:
+    src = Path(args.src).expanduser()
+    dst = Path(args.dst).expanduser()
+    with Image.open(src) as im:
+        im = im.convert("RGB")
+        w, h = im.size
+        if min(args.left, args.right, args.top, args.bottom) < 0:
+            raise SystemExit("trim values must be >= 0")
+        x1, x2, y2 = args.left, w - args.right, h - args.bottom
+        if x1 >= x2 or y2 <= args.top:
+            raise SystemExit(f"invalid crop: image={w}x{h} args={args}")
+        top = args.top
+        if args.auto_top:
+            gray = im.convert("L")
+            max_top = min(args.max_top, y2)
+            while top < max_top:
+                band = gray.crop((x1, top, x2, min(top + args.band, y2)))
+                if min(band.getdata()) >= args.threshold:
+                    break
+                top += 1
+        box = (x1, top, x2, y2)
+        out = im.crop(box)
+    save_image(out, dst, args.quality)
+    print(f"crop {src.name} box={box} -> {dst} size={out.size}")
+    return 0
+
+
 def cmd_rotate(args: argparse.Namespace) -> int:
     src = Path(args.src).expanduser()
     dst = Path(args.dst).expanduser()
-    dst.parent.mkdir(parents=True, exist_ok=True)
     with Image.open(src) as im:
         fixed = im.convert("RGB").rotate(
             args.angle, resample=Image.BICUBIC, fillcolor=(255, 255, 255)
         )
-    if dst.suffix.lower() in {".jpg", ".jpeg"}:
-        fixed.save(dst, quality=args.quality, subsampling=0)
-    else:
-        fixed.save(dst)
-    print(f"rotated {src.name} by {args.angle}deg -> {dst} size={fixed.size}")
+    save_image(fixed, dst, args.quality)
+    print(
+        f"rotated {src.name} by {args.angle}deg (PIL: positive=CCW) "
+        f"-> {dst} size={fixed.size}"
+    )
+    return 0
+
+
+def cmd_clean(args: argparse.Namespace) -> int:
+    src = Path(args.src).expanduser()
+    dst = Path(args.dst).expanduser()
+    with Image.open(src) as im:
+        orig = im.convert("RGB")
+    arr = np.asarray(orig, dtype=np.float32)
+
+    # 1) per-channel paper white balance (bright/paper candidates)
+    lum = arr.mean(axis=2)
+    paper = lum > np.percentile(lum, 70)
+    if not paper.any():
+        paper = np.ones_like(lum, dtype=bool)
+    white = np.percentile(arr[paper], args.wb_percentile, axis=0)
+    arr = np.clip(arr * (255.0 / np.maximum(white, 1.0)), 0, 255)
+    balanced = Image.fromarray(arr.astype(np.uint8))
+
+    # 2) flatten background, protect black floor
+    gray = balanced.convert("L")
+    w, h = gray.size
+    small = gray.resize((max(1, w // 8), max(1, h // 8)), Image.BILINEAR)
+    bg_small = small.filter(ImageFilter.GaussianBlur(args.bg_blur))
+    bg = np.asarray(bg_small.resize((w, h), Image.BILINEAR), dtype=np.float32)
+    bg = np.maximum(bg, args.black_floor)
+    out = np.clip(np.asarray(gray, dtype=np.float32) * (248.0 / bg), 0, 255)
+    result = Image.fromarray(out.astype(np.uint8)).convert("RGB")
+
+    # 3) protect colored regions (photos/stamps/logos): use original pixels
+    protected_px = 0
+    if args.protect_color:
+        delta = arr.max(axis=2) - arr.min(axis=2)
+        mask_arr = (delta > args.color_delta).astype(np.uint8) * 255
+        protected_px = int((mask_arr > 0).sum())
+        mask = Image.fromarray(mask_arr, mode="L")
+        if args.feather > 0:
+            mask = mask.filter(ImageFilter.GaussianBlur(args.feather))
+        result = Image.composite(orig, result, mask)
+
+    save_image(result, dst, args.quality)
+    print(
+        f"clean {src.name} -> {dst} size={result.size} "
+        f"protect_color={args.protect_color} protected_px={protected_px}"
+    )
     return 0
 
 
@@ -142,12 +224,38 @@ def main() -> int:
     p.add_argument("paths", nargs="+")
     p.set_defaults(func=cmd_inspect)
 
-    p = sub.add_parser("rotate", help="rotate one image, preserve canvas size")
+    p = sub.add_parser("crop", help="trim edges; optional per-page auto top black-band detection")
+    p.add_argument("src")
+    p.add_argument("dst")
+    p.add_argument("--left", type=int, default=0, help="trim from left (px)")
+    p.add_argument("--right", type=int, default=0, help="trim from right (px)")
+    p.add_argument("--bottom", type=int, default=0, help="trim from bottom (px)")
+    p.add_argument("--top", type=int, default=0, help="starting top trim (px), before auto-top")
+    p.add_argument("--auto-top", action="store_true", help="advance top while band has dark pixels")
+    p.add_argument("--threshold", type=int, default=200)
+    p.add_argument("--band", type=int, default=6)
+    p.add_argument("--max-top", type=int, default=120, help="upper bound for auto top trim")
+    p.add_argument("--quality", type=int, default=95)
+    p.set_defaults(func=cmd_crop)
+
+    p = sub.add_parser("rotate", help="rotate one image, preserve canvas size (PIL: positive=CCW)")
     p.add_argument("src")
     p.add_argument("dst")
     p.add_argument("--angle", type=float, required=True)
     p.add_argument("--quality", type=int, default=95)
     p.set_defaults(func=cmd_rotate)
+
+    p = sub.add_parser("clean", help="white balance + background flatten; colors protected by default")
+    p.add_argument("src")
+    p.add_argument("dst")
+    p.add_argument("--wb-percentile", type=float, default=95.0)
+    p.add_argument("--bg-blur", type=float, default=20.0)
+    p.add_argument("--black-floor", type=float, default=80.0)
+    p.add_argument("--protect-color", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--color-delta", type=int, default=30, help="max-min RGB above this = protected")
+    p.add_argument("--feather", type=float, default=15.0)
+    p.add_argument("--quality", type=int, default=95)
+    p.set_defaults(func=cmd_clean)
 
     p = sub.add_parser("build-pdf", help="build PDF from ordered image list")
     p.add_argument("out")
